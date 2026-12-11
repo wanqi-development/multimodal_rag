@@ -388,6 +388,7 @@ class _Chats:
         self.created: list[dict] = []
         self.turns: list[dict] = []
         self.pending: list[dict] = []
+        self.page_calls: list[dict] = []
         self.rows = [
             {
                 "session_id": "s1",
@@ -460,6 +461,23 @@ class _Chats:
                 "calls": 5,
             },
         }
+
+    async def page(
+        self,
+        session_id: str,
+        *,
+        limit_turns: int = 20,
+        before_seq: int | None = None,
+    ) -> dict | None:
+        self.page_calls.append(
+            {"session_id": session_id, "limit_turns": limit_turns, "before_seq": before_seq}
+        )
+        found = await self.get(session_id)
+        if found is None:
+            return None
+        found["has_more"] = False
+        found["next_before_seq"] = None
+        return found
 
     async def delete(self, session_id: str) -> bool:
         self.deleted.append(session_id)
@@ -923,9 +941,11 @@ def test_sessions_list_carries_the_token_totals() -> None:
 
 
 def test_session_detail_returns_messages_in_order() -> None:
-    body = _client(_Components(_settings())).get("/sessions/s1").json()
+    components = _Components(_settings())
+    body = _client(components).get("/sessions/s1").json()
 
     assert [item["seq"] for item in body["messages"]] == [1, 2, 3, 4]
+    assert body["has_more"] is False and body["next_before_seq"] is None
     assert body["messages"][1]["role"] == "ai"
     assert body["messages"][3]["status"] == "interrupted", "中断那轮的状态要带出来"
     assert body["usage"]["total_tokens"] == 1500 and body["usage"]["calls"] == 5
@@ -935,6 +955,17 @@ def test_session_detail_returns_messages_in_order() -> None:
     assert body["messages"][1]["usage"]["total_tokens"] == 14, (
         "逐轮的 token 账要跟着消息一起回来 —— 不然刷新之后每一轮的用量就看不见了"
     )
+    assert components.chats.page_calls == [
+        {"session_id": "s1", "limit_turns": 10, "before_seq": None}
+    ]
+
+
+def test_session_detail_forwards_the_older_page_cursor() -> None:
+    components = _Components(_settings())
+    response = _client(components).get("/sessions/s1?limit=7&before_seq=9")
+
+    assert response.status_code == 200, response.text
+    assert components.chats.page_calls == [{"session_id": "s1", "limit_turns": 7, "before_seq": 9}]
 
 
 def test_an_unknown_session_is_a_404() -> None:

@@ -39,6 +39,10 @@ from rag.ingest.loaders.image import ImageLoader  # noqa: F401  触发注册
 from rag.ingest.loaders.pdf import PdfLoader  # noqa: F401  触发注册
 from rag.ingest.loaders.text import TextLoader  # noqa: F401  触发注册
 from rag.ingest.loaders.xlsx import XlsxLoader  # noqa: F401  触发注册
+from rag.ingest.remote_budget import (
+    activate_remote_image_budget,
+    reset_remote_image_budget,
+)
 
 if TYPE_CHECKING:
     from rag.ingest.ocr_client import OcrEngine
@@ -112,30 +116,35 @@ def load_paths(
 ) -> LoadReport:
     """逐个加载。单个文件失败只记录、不中断整批。"""
     report = LoadReport()
-    for path in paths:
-        uri = rel_uri(path, root)
-        if path.suffix.lower() not in LOADERS:
-            report.skipped.append(SkippedFile(path=uri, reason=f"不支持的后缀 {path.suffix!r}"))
-            continue
-        try:
-            doc = build_loader(path.suffix, cfg, ocr, assets).load(path, root=root)
-        except Exception as exc:
-            # OCR 服务连不上、PDF 加密、扫描页没配 OCR …… 都走这里，
-            # 原因原样带出去，不吞成一句「失败」
-            report.skipped.append(SkippedFile(path=uri, reason=str(exc)))
-            continue
-        if not doc.text.strip():
-            report.skipped.append(
-                SkippedFile(
-                    path=uri,
-                    reason=(
-                        "解析后正文为空。若是扫描件：确认 .env 里的 PADDLEOCR_BASE_URL 已指向"
-                        "产线服务（默认端口 8080），且 ingest.pdf.parser 设的不是 pymupdf。"
-                    ),
+    budget_token = activate_remote_image_budget(cfg.markdown.remote_images.max_images_per_run)
+    try:
+        for path in paths:
+            uri = rel_uri(path, root)
+            if path.suffix.lower() not in LOADERS:
+                report.skipped.append(SkippedFile(path=uri, reason=f"不支持的后缀 {path.suffix!r}"))
+                continue
+            try:
+                doc = build_loader(path.suffix, cfg, ocr, assets).load(path, root=root)
+            except Exception as exc:
+                # OCR 服务连不上、PDF 加密、扫描页没配 OCR …… 都走这里，
+                # 原因原样带出去，不吞成一句「失败」
+                report.skipped.append(SkippedFile(path=uri, reason=str(exc)))
+                continue
+            if not doc.text.strip():
+                report.skipped.append(
+                    SkippedFile(
+                        path=uri,
+                        reason=(
+                            "解析后正文为空。若是扫描件：确认 .env 里的 "
+                            "PADDLEOCR_BASE_URL 已指向产线服务（默认端口 8080），且 "
+                            "ingest.pdf.parser 设的不是 pymupdf。"
+                        ),
+                    )
                 )
-            )
-            continue
-        report.documents.append(doc)
+                continue
+            report.documents.append(doc)
+    finally:
+        reset_remote_image_budget(budget_token)
     return report
 
 

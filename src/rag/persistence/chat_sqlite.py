@@ -13,6 +13,7 @@ from rag.persistence.chat import (
     ROLE_AI,
     ROLE_HUMAN,
     STATUS_ANSWERED,
+    _trim_message_page,
 )
 
 T = TypeVar("T")
@@ -195,6 +196,57 @@ class SqliteChatStore:
             for item in session["messages"]:
                 item["usage"] = per_message.get(int(item["message_id"]))
             session["usage"] = _usage_total(conn, session_id)
+            return session
+
+        return await asyncio.to_thread(self._read, run)
+
+    async def page(
+        self,
+        session_id: str,
+        *,
+        limit_turns: int = 10,
+        before_seq: int | None = None,
+    ) -> dict[str, Any] | None:
+        def run(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(
+                "select session_id, title, mode, thread_id, created_at, updated_at"
+                " from chat_session where session_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            session = dict(row)
+            where = "session_id = ?"
+            params: list[Any] = [session_id]
+            if before_seq is not None:
+                where += " and seq < ?"
+                params.append(before_seq)
+            params.append(limit_turns * 2 + 1)
+            rows = conn.execute(
+                "select message_id, seq, role, content, status, created_at"
+                f" from chat_message where {where} order by seq desc limit ?",
+                tuple(params),
+            ).fetchall()
+            messages, has_more = _trim_message_page(
+                list(reversed([dict(item) for item in rows])),
+                limit_turns=limit_turns,
+            )
+            session["messages"] = messages
+            if messages:
+                per_message = {
+                    int(item["message_id"]): dict(item)
+                    for item in conn.execute(
+                        "select message_id, calls, input_tokens, output_tokens, total_tokens"
+                        " from token_usage where session_id = ?",
+                        (session_id,),
+                    ).fetchall()
+                    if item["message_id"] is not None
+                }
+                for item in messages:
+                    item["usage"] = per_message.get(int(item["message_id"]))
+            session["usage"] = _usage_total(conn, session_id)
+            session["has_more"] = has_more
+            session["next_before_seq"] = messages[0]["seq"] if has_more and messages else None
             return session
 
         return await asyncio.to_thread(self._read, run)

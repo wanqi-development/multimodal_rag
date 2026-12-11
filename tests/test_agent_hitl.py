@@ -317,7 +317,10 @@ def test_user_skills_take_precedence_over_the_shipped_ones(tmp_path: Path, monke
     assert captured["skills"] == ["/skills", "/workspace/skills"]
 
 
-def test_the_workspace_backend_skips_ripgrep(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("ignore_case", [False, True])
+def test_the_workspace_backend_skips_ripgrep(
+    tmp_path: Path, monkeypatch, ignore_case: bool
+) -> None:
     """上游按 locale(GBK) 解码 rg 的 UTF-8 输出 —— 工作区里有中文时 `grep` 必崩（真机实测）。
 
     我们的子类返回 `(None, False)`（库自己约定的「rg 不可用」），于是它走按 UTF-8 读文件的
@@ -338,6 +341,12 @@ def test_the_workspace_backend_skips_ripgrep(tmp_path: Path, monkeypatch) -> Non
     build_agent(_settings(tmp_path), _Heavy(), workspace=workspace)
 
     backend = captured["backend"].routes["/workspace/"]
+    # 新版调用会携带 ignore_case，旧版调用使用参数默认值。
+    assert backend._ripgrep_search("窗口", workspace, None) == (None, False)
+    assert backend._ripgrep_search("窗口", workspace, None, 10, ignore_case=ignore_case) == (
+        None,
+        False,
+    )
     result = backend.grep("窗口", "/")
 
     assert result.error in (None, ""), f"grep 不该报错：{result.error}"

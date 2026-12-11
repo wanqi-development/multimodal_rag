@@ -161,6 +161,40 @@ def test_get_returns_none_for_an_unknown_session() -> None:
     assert _run(_store(_Conn([])).get("nope")) is None
 
 
+def test_page_reads_a_backwards_turn_window_with_a_stable_cursor() -> None:
+    conn = _Conn(
+        [
+            {
+                "session_id": "s1",
+                "title": "长会话",
+                "mode": "agent",
+                "thread_id": "t1",
+                "created_at": None,
+                "updated_at": None,
+            }
+        ],
+        [
+            {"message_id": 6, "seq": 6, "role": "ai", "content": "答3", "status": "answered"},
+            {"message_id": 5, "seq": 5, "role": "human", "content": "问3", "status": "answered"},
+            {"message_id": 4, "seq": 4, "role": "ai", "content": "答2", "status": "answered"},
+            {"message_id": 3, "seq": 3, "role": "human", "content": "问2", "status": "answered"},
+            {"message_id": 2, "seq": 2, "role": "ai", "content": "答1", "status": "answered"},
+        ],
+        [{"message_id": 4, "calls": 1, "input_tokens": 2, "output_tokens": 3, "total_tokens": 5}],
+        [{"tokens_in": 2, "tokens_out": 3, "tokens_all": 5, "calls": 1}],
+    )
+
+    page = _run(_store(conn).page("s1", limit_turns=2))
+
+    assert page is not None
+    assert [item["content"] for item in page["messages"]] == ["问2", "答2", "问3", "答3"]
+    assert page["has_more"] is True and page["next_before_seq"] == 3
+    assert page["messages"][1]["usage"]["total_tokens"] == 5
+    sql, params = conn.statements[1]
+    assert "and seq < %s" not in sql, "第一页没有 before_seq"
+    assert params == ("s1", 5), "两轮最多取 2*2+1 条，用来判断还有没有更早的消息"
+
+
 def test_delete_reports_whether_the_row_existed() -> None:
     assert _run(_store(_Conn(rowcount=1)).delete("s1")) is True
     assert _run(_store(_Conn(rowcount=0)).delete("s1")) is False

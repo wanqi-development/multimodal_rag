@@ -97,6 +97,36 @@ def test_sqlite_chat_store_fills_interrupted_turn_and_cascades_delete(tmp_path) 
         assert conn.execute("select count(*) from token_usage").fetchone()[0] == 0
 
 
+def test_sqlite_chat_store_pages_turns_backwards_without_splitting_pairs(tmp_path) -> None:
+    store = _store(tmp_path / "chats.sqlite3")
+    asyncio.run(store.create(session_id="long", title="长会话"))
+    for index in range(1, 26):
+        asyncio.run(
+            store.append_turn(
+                "long",
+                question=f"问{index}",
+                answer=f"答{index}",
+            )
+        )
+
+    latest = asyncio.run(store.page("long", limit_turns=20))
+    assert latest is not None
+    assert len(latest["messages"]) == 40
+    assert latest["messages"][0]["role"] == "human"
+    assert latest["messages"][0]["content"] == "问6"
+    assert latest["messages"][-1]["content"] == "答25"
+    assert latest["has_more"] is True
+    assert latest["next_before_seq"] == 11
+
+    older = asyncio.run(store.page("long", limit_turns=20, before_seq=latest["next_before_seq"]))
+    assert older is not None
+    assert len(older["messages"]) == 10
+    assert older["messages"][0]["content"] == "问1"
+    assert older["messages"][-1]["content"] == "答5"
+    assert older["has_more"] is False
+    assert older["next_before_seq"] is None
+
+
 def test_build_chat_store_picks_sqlite_for_local_and_pg_for_multiworker(
     tmp_path,
 ) -> None:

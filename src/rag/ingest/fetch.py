@@ -98,6 +98,15 @@ class _Response:
     disposition: str
 
 
+@dataclass(frozen=True)
+class RemoteImage:
+    """一张已经通过类型与大小校验的远程图片。"""
+
+    data: bytes
+    suffix: str
+    final_url: str
+
+
 class FetchError(ValueError):
     """抓取失败。
 
@@ -460,6 +469,60 @@ def _download(
         except httpx.HTTPError as exc:
             raise FetchError(f"连不上 {current}：{type(exc).__name__}: {exc}", status=502) from exc
     raise FetchError(f"重定向超过 {max_redirects} 次（最后停在 {current}）", status=502)
+
+
+class RemoteImageFetcher:
+    """Markdown loader 用的安全图片下载器。
+
+    与 URL 导入共用 `_download`：每一跳检查公网地址、限制重定向和字节数，拒绝把
+    HTML 登录页或防盗链页面当作图片收下。
+    """
+
+    def __init__(
+        self,
+        *,
+        timeout_s: float,
+        max_redirects: int,
+        allow_private_hosts: bool,
+        resolver: Callable[[str], list[str]] = _resolve,
+        client: httpx.Client | None = None,
+    ) -> None:
+        self._max_redirects = max_redirects
+        self._allow_private_hosts = allow_private_hosts
+        self._resolver = resolver
+        self._owns_client = client is None
+        self._client = client or httpx.Client(
+            timeout=httpx.Timeout(timeout_s),
+            follow_redirects=False,
+            headers={"User-Agent": _UA},
+        )
+
+    def fetch(self, url: str, *, max_bytes: int) -> RemoteImage:
+        got = _download(
+            self._client,
+            url.strip(),
+            max_bytes=max_bytes,
+            max_redirects=self._max_redirects,
+            resolver=self._resolver,
+            allow_private=self._allow_private_hosts,
+        )
+        suffix = _image_suffix(got.content_type, got.url)
+        if suffix is None:
+            raise FetchError(
+                f"不是能进库的图片格式（服务器给的是 {got.content_type or '（没给）'}）",
+                status=502,
+            )
+        return RemoteImage(data=got.data, suffix=suffix, final_url=got.url)
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def __enter__(self) -> RemoteImageFetcher:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
 
 
 def _with_local_images(

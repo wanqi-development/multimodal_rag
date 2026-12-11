@@ -1,8 +1,9 @@
 <script setup lang="ts">
 // 对话页：所有问答统一进入主 Agent。主 Agent 负责意图识别、选择专业子 Agent，
 // 网络搜索和网页抓取仍由它直接调用。
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
+  ChevronDown,
   History,
   Mic,
   MessagesSquare,
@@ -24,11 +25,15 @@ import ApprovalCard from '../components/ApprovalCard.vue'
 import { citeText, renderMarkdown } from '../markdown'
 import {
   dropSession,
+  hasOlderTurns,
+  loadOlderTurns,
   loadMoreSessions,
+  loadingOlderTurns,
   newConversation,
   openChunk,
   openSession,
   openLatest,
+  olderTurnsError,
   refreshSessions,
   sessionsCollapsed,
   sessionId,
@@ -56,6 +61,10 @@ const box = ref<HTMLInputElement | null>(null)
 const visibleSessions = computed(() => sessions.value)
 let controller: AbortController | null = null
 let scroller: HTMLElement | null = null
+/** 首屏必须先定位到最新一轮，之后才允许向上滚动触发历史分页。 */
+const historyReady = ref(false)
+let lastScrollTop = 0
+const showJumpToLatest = ref(false)
 const clock = ref(Date.now())
 let clockTimer: number | null = null
 
@@ -190,8 +199,81 @@ function toggleRecording(): void {
   else void startRecording()
 }
 
-function scrollToEnd(): void {
-  scroller?.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
+function scrollToEnd(behavior: ScrollBehavior = 'smooth'): void {
+  scroller?.scrollTo({ top: scroller.scrollHeight, behavior })
+}
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()))
+}
+
+/**
+ * 首次打开会话时直接跳到最新消息。
+ *
+ * 不能用平滑滚动：初始 scrollTop 是 0，平滑动画会连续触发 scroll 事件，
+ * 看起来就像用户一直停在顶部，从而把历史页全部请求下来。
+ */
+async function jumpToLatest(): Promise<void> {
+  historyReady.value = false
+  await nextTick()
+  const el = scroller
+  if (!el) {
+    historyReady.value = true
+    return
+  }
+  el.scrollTop = el.scrollHeight
+  await nextFrame()
+  el.scrollTop = el.scrollHeight
+  lastScrollTop = el.scrollTop
+  showJumpToLatest.value = false
+  historyReady.value = true
+}
+
+function returnToLatest(): void {
+  if (scroller) {
+    scroller.scrollTop = scroller.scrollHeight
+    lastScrollTop = scroller.scrollTop
+  }
+  showJumpToLatest.value = false
+}
+
+/**
+ * 向上加载一页历史后，用高度差补回 scrollTop。否则浏览器会保持“仍贴着顶部”，
+ * 新插入的 10 轮会立刻把用户正在看的位置顶走。
+ */
+async function loadOlderPreservingScroll(): Promise<void> {
+  const el = scroller
+  if (!el || loadingSession.value) return
+  const previousHeight = el.scrollHeight
+  const previousTop = el.scrollTop
+  const added = await loadOlderTurns()
+  if (!added) return
+  await nextTick()
+  el.scrollTop = previousTop + (el.scrollHeight - previousHeight)
+  lastScrollTop = el.scrollTop
+}
+
+function onHistoryScroll(event: Event): void {
+  const el = event.currentTarget as HTMLElement
+  showJumpToLatest.value =
+    historyReady.value && el.scrollHeight - el.scrollTop - el.clientHeight > 48
+  if (
+    !historyReady.value ||
+    loadingSession.value ||
+    loadingOlderTurns.value ||
+    olderTurnsError.value ||
+    !hasOlderTurns.value
+  ) {
+    return
+  }
+  const movingUp = el.scrollTop < lastScrollTop
+  lastScrollTop = el.scrollTop
+  if (movingUp && el.scrollTop <= 96) void loadOlderPreservingScroll()
+}
+
+function retryOlder(): void {
+  olderTurnsError.value = ''
+  void loadOlderPreservingScroll()
 }
 
 function begin(question: string): { turn: Turn; signal: AbortSignal } {
@@ -328,7 +410,16 @@ function stop(): void {
 function startOver(): void {
   stop()
   newConversation()
+  historyReady.value = false
   web.value = false
+}
+
+function onGlobalKey(event: KeyboardEvent): void {
+  if (event.altKey && event.key.toLowerCase() === 'n') {
+    event.preventDefault()
+    startOver()
+    box.value?.focus()
+  }
 }
 
 /**
@@ -366,15 +457,18 @@ async function reopen(id: string): Promise<void> {
   if (controller) return
   historyError.value = ''
   loadingSession.value = true
+  historyReady.value = false
+  let opened = false
   try {
     await openSession(id)
-    scrollToEnd()
+    opened = true
   } catch (exc) {
     // 拉不到就留着当前这段：总好过把屏幕清空；但**得说出来**
     historyError.value = `读这一段会话失败：${(exc as Error).message}`
   } finally {
     loadingSession.value = false
   }
+  if (opened) await jumpToLatest()
 }
 
 /** 「3 分钟前」这种人话。会话列表里要看的是「哪段是刚才聊的」。 */
@@ -473,6 +567,7 @@ onMounted(() => {
   }, 1000)
   window.addEventListener('rag:focus-search', () => box.value?.focus())
   window.addEventListener('rag:ask-about-chunk', askAboutChunk)
+  window.addEventListener('keydown', onGlobalKey)
   // 打开就把最近一段接回来 —— 会话在服务端，「刷新之后还在」靠这一步
   void (async () => {
     await refreshSessions()
@@ -484,32 +579,18 @@ onMounted(() => {
       historyError.value = `读最近一段会话失败：${(exc as Error).message}`
     } finally {
       loadingSession.value = false
-      scrollToEnd()
+      await jumpToLatest()
     }
   })()
 })
 onUnmounted(() => {
   if (clockTimer !== null) window.clearInterval(clockTimer)
   window.removeEventListener('rag:ask-about-chunk', askAboutChunk)
+  window.removeEventListener('keydown', onGlobalKey)
 })
 </script>
 
 <template>
-  <header class="main-head">
-    <button class="btn ghost" title="清空当前页并开始一段新会话" @click="startOver()">
-      <Plus :size="16" aria-hidden="true" />新对话
-    </button>
-    <!-- 会话列表**默认就展示**（左列），所以这里不再放「会话」按钮；收起/展开在那一列自己头上 -->
-    <button
-      class="btn"
-      :class="{ primary: web }"
-      title="明确允许本轮使用网络搜索与网页抓取；内部证据不足时 Agent 也会先询问。"
-      @click="web = !web"
-    >
-      <Zap :size="16" aria-hidden="true" />{{ web ? '已允许联网' : '允许联网' }}
-    </button>
-  </header>
-
   <!-- 页面内的**左列会话栏**（使用者 2026-10-08 定：不要顶部那个按钮，竖着放左边）。
        收起只影响这一列；宽度可以拖（`pane-grip`），两个偏好都记在 localStorage。 -->
   <div
@@ -532,6 +613,17 @@ onUnmounted(() => {
         </button>
       </div>
       <div class="pane-body">
+        <button
+          type="button"
+          class="new-session-row"
+          title="新建会话（Alt+N）"
+          aria-label="新建会话，快捷键 Alt+N"
+          @click="startOver()"
+        >
+          <Plus :size="15" aria-hidden="true" />
+          <span>新建会话</span>
+          <kbd>Alt+N</kbd>
+        </button>
         <p v-if="sessionsError" class="banner err">读会话列表失败：{{ sessionsError }}</p>
         <p v-if="!sessions.length" class="hint">还没有历史 —— 聊过一轮就会出现在这里。</p>
         <template v-else>
@@ -589,9 +681,16 @@ onUnmounted(() => {
       <PanelLeftOpen :size="14" aria-hidden="true" />
     </button>
     <div class="chat-col">
-  <div id="chat-scroll" class="main-body">
+  <div id="chat-scroll" class="main-body" @scroll.passive="onHistoryScroll">
     <p v-if="historyError" class="banner err">
       <TriangleAlert :size="16" aria-hidden="true" />{{ historyError }}
+    </p>
+    <div v-if="loadingOlderTurns" class="history-older" role="status">
+      正在加载更早消息…
+    </div>
+    <p v-else-if="olderTurnsError" class="banner err history-older">
+      <TriangleAlert :size="16" aria-hidden="true" />{{ olderTurnsError }}
+      <button class="btn small" @click="retryOlder">重试</button>
     </p>
 
     <div v-if="loadingSession" class="empty">
@@ -667,6 +766,16 @@ onUnmounted(() => {
 
   <!-- 输入框放**底部**（对话是这样的：内容往上长，手一直在下面） -->
   <footer class="composer-bar">
+    <button
+      v-if="showJumpToLatest"
+      type="button"
+      class="jump-latest"
+      title="回到最新消息"
+      aria-label="回到最新消息"
+      @click="returnToLatest"
+    >
+      <ChevronDown :size="17" aria-hidden="true" />
+    </button>
     <div class="composer">
       <!-- 语音：录一段 → 转文字 → **填进输入框，不自动发**（识别难免有错字，人改完再回车） -->
       <button
@@ -690,6 +799,15 @@ onUnmounted(() => {
           @keyup.enter="ask()"
         />
       </div>
+      <button
+        class="btn network-toggle"
+        :class="{ on: web }"
+        :aria-pressed="web"
+        title="明确允许本轮使用网络搜索与网页抓取；内部证据不足时 Agent 也会先询问。"
+        @click="web = !web"
+      >
+        <Zap :size="16" aria-hidden="true" />{{ web ? '已允许联网' : '允许联网' }}
+      </button>
       <button class="btn primary" :disabled="!!controller" @click="ask()">
         {{ controller ? '生成中…' : '发送' }}
       </button>

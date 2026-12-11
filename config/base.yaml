@@ -270,6 +270,18 @@ ingest:
     # 描述缓存。键 = 图片内容哈希 + 模型 + 提示词版本：
     # 改一段正文不该让几十张图全部重问一遍（见 docs/milvus-schema-design.md §4.4）
     cache_path: ${RAG_VISION_CACHE:-./data/cache/image_descriptions.json}
+  markdown:
+    # Markdown 里的 HTTP/HTTPS 图片（含 `<img src="https://...">`）在解析时下载到 assets，
+    # 已下载后不再依赖远程 URL（OCR 服务返回的签名链接通常有时效）。
+    # 默认只允许公网地址；自建内网文档站才打开 allow_private_hosts。
+    remote_images:
+      enabled: ${RAG_MARKDOWN_REMOTE_IMAGES:-true}
+      timeout_s: 15
+      max_redirects: 5
+      max_images_per_document: ${RAG_MARKDOWN_IMAGES_PER_DOC:-1500}
+      max_images_per_run: ${RAG_MARKDOWN_IMAGES_PER_RUN:-1500}
+      max_image_mb: 8
+      allow_private_hosts: false
   stages:
     # 三段流水线的中间产物：data/stages/<doc_id>/{document,chunks}.json + .md
     #   document.* 阶段1（解析文件）的结果；chunks.* 阶段2（切分+图片描述）的结果

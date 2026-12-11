@@ -12,9 +12,10 @@
 from __future__ import annotations
 
 import re
+from html import unescape
 from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from rag.config.schema import IngestConfig
 from rag.contracts import Document, ImageAsset
@@ -30,6 +31,7 @@ from rag.ingest.loaders.base import (
     rel_uri,
 )
 from rag.ingest.outline import first_title
+from rag.ingest.remote_budget import current_remote_image_budget
 
 if TYPE_CHECKING:
     from rag.ingest.ocr import OcrClient
@@ -45,11 +47,54 @@ _MARKDOWN_SUFFIXES = (".md", ".markdown")
 # 又会让「空壳块」判不出来（`pipeline.is_shell_chunk` 剥掉标记后还剩 `![图]()`）。
 _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]+)>?\s*(?:\"[^\"]*\")?\s*\)")
 
+# Markdown 里常混入 OCR / 富文本生成的 HTML 图片。整块 div 一起吃，避免留下空壳。
+_HTML_IMAGE_RE = re.compile(
+    r"<div\b[^>]*>\s*<img\b[^>]*?/?>\s*</div>|<img\b[^>]*?/?>",
+    re.IGNORECASE,
+)
+_HTML_ATTR_RE = re.compile(
+    r"""\b(data-src|data-original|data-lazy-src|src|srcset)\s*=\s*
+        (?:"([^"]*)"|'([^']*)')""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_HTML_SRC_PRIORITY = ("data-src", "data-original", "data-lazy-src", "src", "srcset")
 
-def _local_images_to_markers(
+
+def _html_image_source(fragment: str) -> str:
+    attrs = {
+        name.lower(): unescape(value1 or value2).strip()
+        for name, value1, value2 in _HTML_ATTR_RE.findall(fragment)
+    }
+    for name in _HTML_SRC_PRIORITY:
+        value = attrs.get(name, "")
+        if not value:
+            continue
+        if name == "srcset":
+            return value.split(",")[0].strip().split(" ")[0]
+        return value
+    return ""
+
+
+def _redacted_source(source: str) -> str:
+    """去掉远程 URL 的 query/fragment：签名参数不能进正文元数据和日志。"""
+    parts = urlsplit(source)
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+
+
+def _failed_image_text(source: str, original: str) -> str:
+    """失败图片在正文里的安全占位。远程签名参数绝不能进 stages / 检索。"""
+    parts = urlsplit(source)
+    if parts.scheme in ("http", "https"):
+        return f"[图片未下载：{_redacted_source(source)}]"
+    if parts.scheme == "data":
+        return "[图片未下载：内联图片]"
+    return original
+
+
+def _images_to_markers(
     text: str, *, path: Path, root: Path | None, cfg: IngestConfig, assets: object | None
 ) -> tuple[str, list[ImageAsset], list[str]]:
-    """markdown 里的本地图片 → `asset:` 标记 + 图片落 assets。
+    """Markdown / 内联 HTML 图片 → `asset:` 标记 + 图片落 assets。
 
     返回 ``(新的正文, 图片清单, 没拿到图的原因)``。同一张图出现两次只落一份资产、
     复用同一个标记（多落一份就等于同一张图被 VLM 描述两遍，那是花钱的）。
@@ -60,36 +105,120 @@ def _local_images_to_markers(
     known: dict[str, str] = {}
     images: list[ImageAsset] = []
     missing: list[str] = []
+    remote_cfg = cfg.markdown.remote_images
+    budget = current_remote_image_budget(
+        create_limit=remote_cfg.max_images_per_run,
+    )
+    remote_attempts = 0
+    fetcher = None
 
-    def replace(match: re.Match[str]) -> str:
-        ref = match.group(1)
+    def marker_for(ref: str) -> str:
+        nonlocal fetcher, remote_attempts
         parts = urlsplit(ref)
+        remote = parts.scheme in ("http", "https")
         if parts.scheme or ref.startswith("//"):
-            # 外链 / data: / 其它协议：这条路上不该有（fetch 已经把图下到本地了）。
-            # 真遇到就原样留着 —— 删掉它等于悄悄丢一张图。
-            return match.group(0)
+            if not remote:
+                missing.append(f"{_redacted_source(ref)}：不支持的图片地址")
+                return ""
+            if not remote_cfg.enabled:
+                missing.append(f"{_redacted_source(ref)}：远程图片下载未启用")
+                return ""
+            remote_attempts += 1
+            if remote_attempts > remote_cfg.max_images_per_document:
+                missing.append(
+                    f"{_redacted_source(ref)}：超过单文档远程图片上限 "
+                    f"{remote_cfg.max_images_per_document}"
+                )
+                return ""
+            if not budget.claim():
+                missing.append(
+                    f"{_redacted_source(ref)}：超过本次导入远程图片总上限 "
+                    f"{remote_cfg.max_images_per_run}"
+                )
+                return ""
+            try:
+                if fetcher is None:
+                    # 延迟 import：fetch 会反向依赖 loader 注册表，放在函数内避免环。
+                    from rag.ingest.fetch import RemoteImageFetcher
+
+                    fetcher = RemoteImageFetcher(
+                        timeout_s=remote_cfg.timeout_s,
+                        max_redirects=remote_cfg.max_redirects,
+                        allow_private_hosts=remote_cfg.allow_private_hosts,
+                    )
+                downloaded = fetcher.fetch(
+                    ref,
+                    max_bytes=int(remote_cfg.max_image_mb * 1_000_000),
+                )
+            except Exception as exc:
+                # FetchError 是预期错误，其余异常也按单图失败处理：一张坏图不该
+                # 让整份 Markdown 丢掉。原因保留给导入页面与元数据。
+                missing.append(f"{_redacted_source(ref)}：{exc}")
+                return ""
+            index = len(images) + 1
+            uri = store.save(
+                downloaded.data,
+                doc_id=doc_id,
+                name=f"img{index:02d}{downloaded.suffix}",
+            )
+            marker = make_marker(uri)
+            images.append(
+                ImageAsset(
+                    marker=marker,
+                    asset_uri=uri,
+                    source_name=_redacted_source(ref),
+                )
+            )
+            return marker
+
         suffix = Path(parts.path).suffix.lower()
         if suffix not in image_suffixes():
-            return match.group(0)
-        cached = known.get(ref)
-        if cached is not None:
-            return cached
+            return ""
         target = (base / unquote(parts.path)).resolve()
         if target != base and base not in target.parents:
-            # markdown 是不可信的输入，`../../` 这种别让它读到语料目录外面去
             missing.append(f"{ref}：路径跑到这份文档所在目录外面了")
-            return match.group(0)
+            return ""
         if not target.is_file():
             missing.append(f"{ref}：本地没有这个文件")
-            return match.group(0)
+            return ""
         index = len(images) + 1
         uri = store.save(target.read_bytes(), doc_id=doc_id, name=f"img{index:02d}{suffix}")
         marker = make_marker(uri)
-        known[ref] = marker
         images.append(ImageAsset(marker=marker, asset_uri=uri, source_name=ref))
         return marker
 
-    return _MD_IMAGE_RE.sub(replace, text), images, missing
+    def replace_markdown(match: re.Match[str]) -> str:
+        ref = match.group(1)
+        known_marker = known.get(ref)
+        if known_marker is not None:
+            return known_marker
+        marker = marker_for(ref)
+        if not marker:
+            return _failed_image_text(ref, match.group(0))
+        known[ref] = marker
+        return marker
+
+    def replace_html(match: re.Match[str]) -> str:
+        ref = _html_image_source(match.group(0))
+        if not ref:
+            missing.append("有一个 <img> 既没有 src 也没有 srcset")
+            return match.group(0)
+        known_marker = known.get(ref)
+        if known_marker is not None:
+            return known_marker
+        marker = marker_for(ref)
+        if not marker:
+            return _failed_image_text(ref, match.group(0))
+        known[ref] = marker
+        return marker
+
+    try:
+        replaced = _MD_IMAGE_RE.sub(replace_markdown, text)
+        replaced = _HTML_IMAGE_RE.sub(replace_html, replaced)
+    finally:
+        if fetcher is not None:
+            fetcher.close()
+    return replaced, images, missing
 
 
 @register_loader(*SUFFIXES)
@@ -120,7 +249,7 @@ class TextLoader:
             # 入库前清洗：去不可见字符、去标题锚点（`[](url)`）、收标题行多余空格。
             # 先清洗再换图片标记 —— 否则空 alt 的图片（`![](x.png)`）会被当成空链接删掉。
             text = clean_markdown(text)
-            text, images, missing = _local_images_to_markers(
+            text, images, missing = _images_to_markers(
                 text, path=path, root=root, cfg=self._cfg, assets=self._assets
             )
             if images:
