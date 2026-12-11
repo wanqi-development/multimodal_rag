@@ -83,6 +83,23 @@ ROLE_HUMAN = "human"
 ROLE_AI = "ai"
 
 
+def _trim_message_page(
+    rows: list[dict[str, Any]], *, limit_turns: int
+) -> tuple[list[dict[str, Any]], bool]:
+    """把倒序查询转成一轮完整的正序消息页。
+
+    每轮固定 human + ai 两行；多取一行用来判断还有没有更早的消息，并避免把
+    上一轮的 ai 单独带进本页。
+    """
+    page_size = limit_turns * 2
+    has_more = len(rows) > page_size
+    if has_more:
+        rows = rows[len(rows) - page_size :]
+    while rows and rows[0].get("role") != ROLE_HUMAN:
+        rows.pop(0)
+    return rows, has_more
+
+
 class ChatStore:
     """三张表的读写。**异步**（API 用），连接由调用方给：池或短连接。
 
@@ -217,6 +234,58 @@ class ChatStore:
                 item["usage"] = per_message.get(int(item["message_id"]))
             session["usage"] = await _usage_total(conn, session_id)
         return session
+
+    async def page(
+        self,
+        session_id: str,
+        *,
+        limit_turns: int = 10,
+        before_seq: int | None = None,
+    ) -> dict[str, Any] | None:
+        """读取最近一页会话；`before_seq` 之前的消息用于向上翻页。"""
+        async with self._session() as conn:
+            cursor = await conn.execute(
+                "select session_id, title, mode, thread_id, created_at, updated_at"
+                " from chat_session where session_id = %s",
+                (session_id,),
+            )
+            row = await cursor.fetchone()
+            if row is None:
+                return None
+            session = dict(row)
+            where = "session_id = %s"
+            params: list[Any] = [session_id]
+            if before_seq is not None:
+                where += " and seq < %s"
+                params.append(before_seq)
+            params.append(limit_turns * 2 + 1)
+            cursor = await conn.execute(
+                "select message_id, seq, role, content, status, created_at"
+                f" from chat_message where {where} order by seq desc limit %s",
+                tuple(params),
+            )
+            newest_first = [dict(item) for item in await cursor.fetchall()]
+            messages, has_more = _trim_message_page(
+                list(reversed(newest_first)), limit_turns=limit_turns
+            )
+            session["messages"] = messages
+            if messages:
+                cursor = await conn.execute(
+                    "select message_id, calls, input_tokens, output_tokens, total_tokens"
+                    " from token_usage where session_id = %s",
+                    (session_id,),
+                )
+                per_message = {
+                    int(item["message_id"]): dict(item)
+                    for item in await cursor.fetchall()
+                    if item["message_id"] is not None
+                }
+                for item in messages:
+                    item["usage"] = per_message.get(int(item["message_id"]))
+            session["usage"] = await _usage_total(conn, session_id)
+            session["has_more"] = has_more
+            session["next_before_seq"] = messages[0]["seq"] if has_more and messages else None
+            return session
 
     async def delete(self, session_id: str) -> bool:
         """删一段。消息与 token 行靠外键级联一起走。"""

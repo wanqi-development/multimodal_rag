@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 
 from rag.api.common import HEARTBEAT_S, _citations, _event
@@ -67,9 +67,18 @@ async def list_sessions(limit: int = 20, components=Depends(get_components)) -> 
 
 
 @sessions_agent_router.get("/sessions/{session_id}", response_model=SessionDetailResponse)
-async def get_session(session_id: str, components=Depends(get_components)) -> SessionDetailResponse:
-    """一段会话的全部消息（已按 `seq` 排好）。刷新页面、换台机器都靠它。"""
-    found = await _chats(components).get(session_id)
+async def get_session(
+    session_id: str,
+    limit: int = Query(10, ge=1, le=50),
+    before_seq: int | None = Query(None, ge=1),
+    components=Depends(get_components),
+) -> SessionDetailResponse:
+    """一段会话的消息页（已按 `seq` 排好）。刷新页面、向上翻页都靠它。"""
+    found = await _chats(components).page(
+        session_id,
+        limit_turns=limit,
+        before_seq=before_seq,
+    )
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"没有这段会话：{session_id}")
     messages = [SessionMessageView(**item) for item in (found.get("messages") or [])]
@@ -89,6 +98,8 @@ async def get_session(session_id: str, components=Depends(get_components)) -> Se
         created_at=found.get("created_at"),
         updated_at=found.get("updated_at"),
         messages=messages,
+        has_more=bool(found.get("has_more")),
+        next_before_seq=found.get("next_before_seq"),
         usage=SessionUsageView(**(found.get("usage") or {})),
     )
 

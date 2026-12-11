@@ -34,6 +34,22 @@ def test_base_config_loads() -> None:
     assert settings.indexing.vector.collection == "rag_docker_single_v1"
     assert settings.mcp.servers["railway"].enabled is False
     assert len(settings.mcp.servers["railway"].allowed_tools) == 7
+    markdown_images = settings.ingest.markdown.remote_images
+    assert markdown_images.enabled is True
+    assert markdown_images.max_images_per_document == 1_500
+    assert markdown_images.max_images_per_run == 1_500
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_markdown_remote_images_env_controls_only_image_downloads(
+    enabled: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RAG_MARKDOWN_REMOTE_IMAGES", str(enabled).lower())
+
+    settings = load_settings(profile="__no_such_profile__", directory=CONFIG_DIR)
+
+    assert settings.ingest.markdown.remote_images.enabled is enabled
+    assert settings.ingest.ocr.cloud_fallback.enabled is True
 
 
 def test_enabled_mcp_server_requires_a_url() -> None:

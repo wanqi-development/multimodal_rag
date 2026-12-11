@@ -778,6 +778,14 @@ loader → chunker → _locate（页码/行号）→ describe_images → Milvus
   - **无样式文档的标题靠直接格式推断**：整段加粗 **且** 比正文大 **且** ≤60 字，
     按字号排名给层级。正文基准字号取「按字符数最多」的那个。那条 60 字上限来自实测 ——
     正文里最长的加粗段有 **4307 字**，那是强调不是标题。**作者用了样式就信样式，完全不猜**
+
+  **Markdown 远程图片（2026-11-05）**：同时识别 `![alt](url)` 和
+  `<div><img src="url"></div>`，HTTP/HTTPS 图片在解析时下载到 assets，正文原位换成
+  `![image](asset:…)`，后续直接进入 VLM 描述与多模态 embedding。下载复用 URL 导入的
+  SSRF 检查：只允许公网地址、每一跳重定向重新校验、限制响应字节；默认限制单文档和单次
+  导入各 1500 张，超过预算的图片保留原引用并记入 `images_missing`。远程签名 URL 的
+  query（尤其 `authorization`）不会写进 `ImageAsset.source_name` 或错误元数据。
+  `RAG_MARKDOWN_REMOTE_IMAGES` 控制远程图片下载，OCR 云端兜底沿用独立配置。
 - chunker 有 `recursive`（分隔符 `\n\n → \n → 。！？；， → 空格`）、`markdown`（按 h1/h2/h3 切）、
   以及默认的 **`markdown-semantic`**（四级，见 §7.2）。三者的标题路径都写进 chunk metadata。
 - **OCR 产出的 markdown 入库前过一次 `ingest/cleaning.py`**：产线的表格是内联 HTML，
@@ -2246,7 +2254,8 @@ total_tokens=1500 / calls=4` → `update_pending` 把中断那行补成 `answere
 「当前在哪一段」这个 `sessionId` —— 它本身就是个 UI 状态，不是数据。
 
 ```
-打开对话页   GET /sessions → GET /sessions/{id}（最近一段）→ 渲染
+打开对话页   GET /sessions → GET /sessions/{id}?limit=10（最近 10 轮）→ 渲染
+向上滚动     GET /sessions/{id}?limit=10&before_seq=<最早 seq> → 前插下一页
 问一轮       POST /chat | /agent，body 里带 session_id
             done / interrupt 事件带回新的 session_id 与本轮 token 用量
 新对话       只清本地状态；下一轮问答会给一个新的 session_id
@@ -2262,6 +2271,13 @@ total_tokens=1500 / calls=4` → `update_pending` 把中断那行补成 `answere
 3. **逐轮的账要跟着消息回来**：`ChatStore.get` 按 `message_id` 把 `token_usage` 挂回
    每一条消息。不这么做的话，刷新之后每一轮的用量就看不见了 —— 只在当次有效，
    而那正好是统计功能最没用的形态。
+4. **会话正文按轮分页**：`GET /sessions/{id}` 默认返回最近 10 轮，并带
+   `has_more` / `next_before_seq`；前端接近顶部时用游标加载更早 10 轮。分页以
+   human + ai 为一轮，不把同一轮拆到两页。前插旧消息后会补偿 `scrollTop`，
+   保持用户当前阅读位置；加载失败显示重试，全部加载完不额外提示。
+5. **操作区位置**：新建会话放在会话列表第一行，悬停/聚焦显示 `Alt+N`；
+   允许联网紧跟发送按钮；用户向上查看历史时，输入栏上方出现圆形向下箭头，
+   点击直接回到最新消息。首次打开和切换会话时先无动画定位到底部，再开放向上分页。
 
 真机验收（2026-10-06）：全新标签页打开 → 自动接回服务端会话（3 轮、61649 token），
 逐轮显示 `1541 / 22531 / 37577`，引用按钮 0 个。

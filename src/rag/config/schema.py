@@ -522,6 +522,26 @@ class IngestImagesConfig(BaseModel):
     cache_path: str = "./data/cache/image_descriptions.json"
 
 
+class IngestRemoteImagesConfig(BaseModel):
+    """Markdown 内 HTTP/HTTPS 图片的本地化预算。
+
+    下载本身不调用 VLM，但如果 Markdown 是不可信输入，任意外链就会把服务端变成
+    出网代理。因此只在显式启用后抓取，并复用 URL 抓取那套公网地址校验和重定向检查。
+    """
+
+    enabled: bool = False
+    timeout_s: float = Field(15.0, gt=0)
+    max_redirects: int = Field(5, ge=0)
+    max_images_per_document: int = Field(1_500, ge=1)
+    max_images_per_run: int = Field(1_500, ge=1)
+    max_image_mb: float = Field(8.0, gt=0)
+    allow_private_hosts: bool = False
+
+
+class IngestMarkdownConfig(BaseModel):
+    remote_images: IngestRemoteImagesConfig = Field(default_factory=IngestRemoteImagesConfig)
+
+
 class IngestConfig(BaseModel):
     pdf: IngestPdfConfig = Field(default_factory=IngestPdfConfig)
     ocr: IngestOcrConfig = Field(default_factory=IngestOcrConfig)
@@ -529,6 +549,7 @@ class IngestConfig(BaseModel):
     mineru: IngestMineruConfig = Field(default_factory=IngestMineruConfig)
     assets: IngestAssetsConfig = Field(default_factory=IngestAssetsConfig)
     images: IngestImagesConfig = Field(default_factory=IngestImagesConfig)
+    markdown: IngestMarkdownConfig = Field(default_factory=IngestMarkdownConfig)
     stages: IngestStagesConfig = Field(default_factory=IngestStagesConfig)
     uploads: IngestUploadsConfig = Field(default_factory=IngestUploadsConfig)
 

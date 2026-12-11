@@ -101,6 +101,13 @@ export const sessionsError = ref('')
 export const sessionLimit = ref(20)
 /** 当前这段对话的 id。**由服务端发**（第一轮的 `done` 事件带回来），不是本地编的。 */
 export const sessionId = ref<string | null>(null)
+/** 对话正文每次加载的问答轮数（一轮 = human + ai）。 */
+export const SESSION_PAGE_TURNS = 10
+export const hasOlderTurns = ref(false)
+export const loadingOlderTurns = ref(false)
+export const olderTurnsError = ref('')
+/** 下一页的稳定游标：当前页第一条消息的 seq。 */
+const olderTurnsCursor = ref<number | null>(null)
 
 /**
  * 刷会话列表。
@@ -154,10 +161,48 @@ function turnsOf(detail: SessionDetail): Turn[] {
 }
 
 export async function openSession(id: string): Promise<void> {
-  const detail = await fetchSession(id)
+  const detail = await fetchSession(id, { limit: SESSION_PAGE_TURNS })
   sessionId.value = detail.session_id
   thread.value = detail.thread_id
   turns.value = turnsOf(detail)
+  hasOlderTurns.value = Boolean(detail.has_more)
+  olderTurnsCursor.value = detail.next_before_seq ?? null
+  olderTurnsError.value = ''
+}
+
+/**
+ * 向上加载更早的一页。
+ *
+ * 切换会话时旧请求可能才回来，因此响应落地前再核对一次 sessionId。
+ */
+export async function loadOlderTurns(): Promise<boolean> {
+  const id = sessionId.value
+  const cursor = olderTurnsCursor.value
+  if (!id || !hasOlderTurns.value || cursor == null || loadingOlderTurns.value) return false
+  loadingOlderTurns.value = true
+  olderTurnsError.value = ''
+  try {
+    const detail = await fetchSession(id, {
+      limit: SESSION_PAGE_TURNS,
+      beforeSeq: cursor,
+    })
+    if (sessionId.value !== id) return false
+    const older = turnsOf(detail)
+    if (!older.length) {
+      hasOlderTurns.value = false
+      olderTurnsCursor.value = null
+      return false
+    }
+    turns.value = [...older, ...turns.value]
+    hasOlderTurns.value = Boolean(detail.has_more)
+    olderTurnsCursor.value = detail.next_before_seq ?? null
+    return true
+  } catch (exc) {
+    olderTurnsError.value = `加载更早消息失败：${(exc as Error).message}`
+    return false
+  } finally {
+    loadingOlderTurns.value = false
+  }
 }
 
 /** 打开最近一段（刷新之后「会话还在」靠它）。没有历史就什么都不做。 */
@@ -172,6 +217,9 @@ export async function dropSession(id: string): Promise<void> {
     turns.value = []
     thread.value = null
     sessionId.value = null
+    hasOlderTurns.value = false
+    olderTurnsCursor.value = null
+    olderTurnsError.value = ''
   }
   await refreshSessions()
 }
@@ -186,6 +234,10 @@ export function newConversation(): void {
   turns.value = []
   thread.value = null
   sessionId.value = null
+  hasOlderTurns.value = false
+  loadingOlderTurns.value = false
+  olderTurnsError.value = ''
+  olderTurnsCursor.value = null
 }
 
 // 主题：自动（跟随系统）/ 浅 / 深 —— 写 <html data-theme>，token 里的 light-dark() 自动切

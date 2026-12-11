@@ -126,6 +126,13 @@ table.data tr.slow td { color: var(--warn); }
 
 /* ---- 对话 ---- */
 .thread { max-width: 780px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.history-older {
+  width: min(780px, 100%);
+  margin: 0 auto;
+  justify-content: center;
+  color: var(--muted);
+  text-align: center;
+}
 .msg { padding: 12px 14px; border-radius: 12px; white-space: pre-wrap; }
 .msg.user { background: var(--accent); color: #fff; align-self: flex-end; max-width: 78%; }
 .msg.ai { background: var(--surface-2); border: 1px solid var(--border); }
@@ -213,6 +220,21 @@ details.tools code { background: var(--surface-3); padding: 1px 6px; border-radi
   flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px;
   display: flex; flex-direction: column; gap: 4px; align-items: stretch;
 }
+.new-session-row {
+  display: flex; align-items: center; gap: 7px; width: 100%;
+  min-height: 38px; padding: 8px 10px; margin-bottom: 5px;
+  border: 1px solid transparent; border-radius: var(--r-sm);
+  color: var(--accent); background: var(--accent-weak); font: inherit; text-align: left;
+  cursor: pointer;
+}
+.new-session-row:hover { border-color: var(--accent); }
+.new-session-row kbd {
+  margin-left: auto; padding: 1px 5px; border: 1px solid var(--border);
+  border-radius: 5px; background: var(--surface); color: var(--muted);
+  font: 10px ui-monospace, monospace; opacity: 0; transition: opacity .12s ease;
+}
+.new-session-row:hover kbd, .new-session-row:focus-visible kbd { opacity: 1; }
+.new-session-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* 收起后那一条：贴在对话区左边，点一下把会话栏叫回来 */
 .pane-reopen {
   flex: 0 0 22px; width: 22px; border: 0; border-right: 1px solid var(--border);
@@ -246,9 +268,20 @@ details.tools code { background: var(--surface-3); padding: 1px 6px; border-radi
 
 /* 输入框在底部：对话内容往上长，手一直在下面 */
 .composer-bar {
-  flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--surface);
+  position: relative; flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--surface);
   padding: 10px 14px;
 }
+.jump-latest {
+  position: absolute; top: -17px; left: 50%; transform: translateX(-50%); z-index: 2;
+  display: grid; place-items: center; width: 34px; height: 34px; padding: 0;
+  border: 1px solid var(--border-strong); border-radius: 999px;
+  color: var(--muted); background: var(--surface); box-shadow: var(--shadow);
+  cursor: pointer;
+}
+.jump-latest:hover { color: var(--accent); border-color: var(--accent); }
+.jump-latest:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.network-toggle { white-space: nowrap; }
+.network-toggle.on { color: var(--accent); border-color: var(--accent); background: var(--accent-weak); }
 /* 录音/识别失败：摆在输入框下面，别把整段对话顶走（`banner` 本身是块级） */
 .mic-error { max-width: 780px; margin: 8px auto 0; }
 
@@ -858,4 +891,8 @@ details.tools code { background: var(--surface-3); padding: 1px 6px; border-radi
     order: -1; flex: 1 1 100%; max-width: none;
   }
   .search-composer.has-image input { padding: 4px 0; }
+  .composer { flex-wrap: wrap; }
+  .composer .input { flex: 1 1 100%; order: -1; }
+  .composer .btn { flex: 1 1 auto; justify-content: center; }
+  .new-session-row kbd { opacity: 1; }
 }

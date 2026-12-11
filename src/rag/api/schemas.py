@@ -196,7 +196,7 @@ class SessionListResponse(BaseModel):
 
 
 class SessionDetailResponse(BaseModel):
-    """一段会话的全部消息 + token 合计。消息**已按 seq 排好**，前端直接渲染。"""
+    """一段会话的消息页 + token 合计。消息**已按 seq 排好**，前端直接渲染。"""
 
     session_id: str
     title: str = ""
@@ -205,6 +205,9 @@ class SessionDetailResponse(BaseModel):
     created_at: datetime | None = None
     updated_at: datetime | None = None
     messages: list[SessionMessageView] = Field(default_factory=list)
+    # 这一页之前是否还有消息；next_before_seq 是加载上一页的稳定游标。
+    has_more: bool = False
+    next_before_seq: int | None = None
     usage: SessionUsageView = Field(default_factory=SessionUsageView)
 
 

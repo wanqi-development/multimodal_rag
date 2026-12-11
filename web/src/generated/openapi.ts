@@ -294,6 +294,8 @@ export type S = {
     created_at?: string | null;
     updated_at?: string | null;
     messages?: Array<S["SessionMessageView"]>;
+    has_more?: boolean;
+    next_before_seq?: number | null;
     usage?: S["SessionUsageView"];
   };
   SessionListResponse: {

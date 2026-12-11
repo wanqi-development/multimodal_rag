@@ -472,9 +472,15 @@ export function sessions(limit = 20): Promise<{ sessions: SessionSummary[] }> {
   return json(`/sessions?limit=${limit}`)
 }
 
-/** 一段会话的全部消息（已按 seq 排好）。 */
-export function session(sessionId: string): Promise<SessionDetail> {
-  return json(`/sessions/${encodeURIComponent(sessionId)}`)
+/** 一段会话的消息页；不传 beforeSeq 时取最近一页。 */
+export function session(
+  sessionId: string,
+  options: { limit?: number; beforeSeq?: number | null } = {},
+): Promise<SessionDetail> {
+  const query = new URLSearchParams()
+  query.set('limit', String(options.limit ?? 10))
+  if (options.beforeSeq != null) query.set('before_seq', String(options.beforeSeq))
+  return json(`/sessions/${encodeURIComponent(sessionId)}?${query.toString()}`)
 }
 
 export async function deleteSession(sessionId: string): Promise<void> {
