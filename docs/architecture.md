@@ -1786,6 +1786,8 @@ skills 是从 **backend** 读的（中间件只认 backend 路径），所以要
 `UnicodeDecodeError: 'gbk' codec can't decode byte 0xa4`，整轮问答直接崩（真机实测）。
 修法：我们自己的 `FilesystemBackend` 子类返回 `(None, False)`（上游约定的「rg 不可用」），
 让它走按 UTF-8 读文件的 Python 回退。工作区只有几十个文件，性能无所谓；上游修了就能删。
+子类同时接收新版 DeepAgents 的仅关键字参数 `ignore_case=False`，兼容旧版省略该参数的调用。
+上游 `grep` 将大小写选项传递给 Python 搜索回退，参数化回归覆盖两种开关取值和中文搜索。
 
 ## 12. 服务层
 

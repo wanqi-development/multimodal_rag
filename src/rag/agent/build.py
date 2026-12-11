@@ -123,7 +123,15 @@ def _workspace_backend_class() -> Any:
     from deepagents.backends import FilesystemBackend
 
     class Utf8FilesystemBackend(FilesystemBackend):  # type: ignore[misc, valid-type]
-        def _ripgrep_search(self, pattern, base_full, include_glob, max_count=None):  # noqa: ANN001, ANN202
+        def _ripgrep_search(
+            self,
+            pattern: str,
+            base_full: Path,
+            include_glob: str | None,
+            max_count: int | None = None,
+            *,
+            ignore_case: bool = False,
+        ) -> tuple[None, bool]:
             return None, False
 
     return Utf8FilesystemBackend
